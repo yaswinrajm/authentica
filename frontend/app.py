@@ -7,11 +7,16 @@ import plotly.express as px
 import pandas as pd
 from PIL import Image
 import io
+import time
+
+import os
 
 # ─────────────────────────────────────────────
 # Configuration
 # ─────────────────────────────────────────────
-API_URL = "http://localhost:8000"
+API_URL = os.environ.get("API_URL", "http://localhost:8000")
+API_KEY = os.environ.get("AUTHENTICA_API_KEY", "gs_secret_key_2024")
+HEADERS = {"X-API-Key": API_KEY}
 
 st.set_page_config(
     page_title="Authentica AI | Deepfake & Biometric Analysis",
@@ -342,7 +347,7 @@ if "🏠 Dashboard" in menu:
 
             # Upload
             files = {"file": (uploaded_file.name, uploaded_file.getvalue(), uploaded_file.type)}
-            upload_res = requests.post(f"{API_URL}/upload", files=files)
+            upload_res = requests.post(f"{API_URL}/upload", files=files, headers=HEADERS)
             progress_bar.progress(20, text="Extracting frames & detecting faces...")
 
             if upload_res.status_code != 200:
@@ -351,15 +356,35 @@ if "🏠 Dashboard" in menu:
 
             file_path = upload_res.json()["file_path"]
 
-            # Analyze
-            analyze_res = requests.post(f"{API_URL}/analyze", json={"file_path": file_path}, timeout=120)
-            progress_bar.progress(80, text="Running fusion logic...")
-
+            # Start Analysis (Async)
+            analyze_res = requests.post(f"{API_URL}/analyze", json={"file_path": file_path}, headers=HEADERS, timeout=10)
+            
             if analyze_res.status_code != 200:
-                st.error(f"❌ Analysis failed: {analyze_res.text}")
+                st.error(f"❌ Analysis failed to start: {analyze_res.text}")
                 st.stop()
-
-            data = analyze_res.json()
+                
+            task_id = analyze_res.json()["analysis_id"]
+            progress_bar.progress(50, text="Analysis started. Processing video in background...")
+            
+            status = "processing"
+            dots = 0
+            while status == "processing":
+                time.sleep(2)
+                dots = (dots + 1) % 4
+                progress_bar.progress(50, text=f"Still processing (this may take a few moments){'.' * dots}")
+                
+                status_res = requests.get(f"{API_URL}/status/{task_id}", headers=HEADERS, timeout=10)
+                if status_res.status_code == 200:
+                    status_data = status_res.json()
+                    status = status_data.get("status")
+                    if status == "failed":
+                        st.error(f"❌ Analysis failed: {status_data.get('error')}")
+                        st.stop()
+                else:
+                    st.error("❌ Error checking status.")
+                    st.stop()
+            
+            data = status_res.json()
             progress_bar.progress(100, text="Done!")
             progress_bar.empty()
 
@@ -553,7 +578,7 @@ if "🏠 Dashboard" in menu:
 
             # ── SECTION 6: Download Report ───────────────
             st.markdown("<div class='section-header'>📄 Report</div>", unsafe_allow_html=True)
-            report_res = requests.get(f"{API_URL}/report/{data['analysis_id']}")
+            report_res = requests.get(f"{API_URL}/report/{data['analysis_id']}", headers=HEADERS)
             if report_res.status_code == 200:
                 st.download_button(
                     label="📥 Download Full PDF Report",
@@ -567,7 +592,8 @@ elif "📡 API Docs" in menu:
     st.markdown("## 📡 API Reference")
     st.code("""
 POST  /upload               → Upload video file
-POST  /analyze              → Run full analysis pipeline
+POST  /analyze              → Start async analysis (returns task_id)
+GET   /status/{task_id}     → Poll analysis status
 GET   /report/{analysis_id} → Download PDF report
     """, language="text")
     st.markdown("**Backend:** `http://localhost:8000`")
